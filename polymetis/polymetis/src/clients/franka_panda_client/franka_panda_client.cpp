@@ -152,40 +152,20 @@ void FrankaTorqueControlClient::run() {
 
   // Run robot
   if (!mock_franka_ && !readonly_mode_) {
-    bool is_robot_operational = true;
-    while (is_robot_operational) {
-      // Send lambda function
-      try {
-        robot_ptr_->control(control_callback, limit_rate_, lpf_cutoff_freq_);
-      } catch (const std::exception &ex) {
-        spdlog::error("Robot is unable to be controlled: {}", ex.what());
-        is_robot_operational = false;
-      }
-
-      // Automatic recovery
-      spdlog::warn("Performing automatic error recovery. This calls "
-                   "franka::Robot::automaticErrorRecovery, which is equivalent "
-                   "to pressing and releasing the external activation device.");
-      for (int i = 0; i < RECOVERY_MAX_TRIES; i++) {
-        spdlog::warn("Automatic error recovery attempt {}/{}...", i + 1,
-                     RECOVERY_MAX_TRIES);
-
-        // Wait
-        usleep(1000000 * RECOVERY_WAIT_SECS);
-
-        // Attempt recovery
-        try {
-          robot_ptr_->automaticErrorRecovery();
-          spdlog::warn("Robot operation recovered.");
-          is_robot_operational = true;
-          break;
-
-        } catch (const std::exception &ex) {
-          spdlog::error("Recovery failed: {}", ex.what());
-        }
-      }
+    // Never clear a hardware fault or re-enter control without an operator.
+    // Recovery can discard the active impedance policy and resume with the
+    // server's default controller. Returning does not certify a physical hold.
+    try {
+      robot_ptr_->control(control_callback, limit_rate_, lpf_cutoff_freq_);
+    } catch (const std::exception &ex) {
+      spdlog::error("MARKER_CONTROL_STOP_LATCHED: {}", ex.what());
+      spdlog::error("Automatic recovery is disabled. Support held objects and "
+                    "inspect the robot before explicit operator recovery.");
+      return;
     }
-
+    spdlog::warn("MARKER_CONTROL_STOP_LATCHED: control ended. No automatic "
+                 "recovery or control restart was attempted.");
+    return;
   } else {
     // Run mocked robot control loops
     franka::RobotState robot_state;

@@ -2,9 +2,50 @@
 
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
+#include <pthread.h>
+#include <sched.h>
 #include <string>
 
 #include "polymetis/polymetis_server.hpp"
+
+namespace {
+// Bulk reads must not outrank the robot NIC's IRQ thread. Attempt to restore
+// the worker's original scheduling state on exit, including errors.
+class ScopedLogThreadPriority {
+public:
+  explicit ScopedLogThreadPriority(int ceiling) : thread_(pthread_self()) {
+    error_ = pthread_getschedparam(thread_, &policy_, &original_);
+    if (error_ != 0 || (policy_ != SCHED_FIFO && policy_ != SCHED_RR) ||
+        original_.sched_priority <= ceiling) {
+      return;
+    }
+    struct sched_param lowered = original_;
+    lowered.sched_priority = ceiling;
+    error_ = pthread_setschedparam(thread_, policy_, &lowered);
+    changed_ = error_ == 0;
+  }
+
+  ~ScopedLogThreadPriority() noexcept {
+    if (changed_) {
+      const int error = pthread_setschedparam(thread_, policy_, &original_);
+      if (error != 0) {
+        spdlog::error("MARKER_LOG_PRIORITY_RESTORE_FAILED: pthread error {}", error);
+      }
+    }
+  }
+
+  ScopedLogThreadPriority(const ScopedLogThreadPriority &) = delete;
+  ScopedLogThreadPriority &operator=(const ScopedLogThreadPriority &) = delete;
+  int error() const { return error_; }
+
+private:
+  pthread_t thread_;
+  int policy_ = 0;
+  struct sched_param original_ = {};
+  int error_ = 0;
+  bool changed_ = false;
+};
+} // namespace
 
 PolymetisControllerServerImpl::PolymetisControllerServerImpl() {
   controller_model_buffer_.reserve(MAX_MODEL_BYTES);
@@ -35,6 +76,12 @@ Status PolymetisControllerServerImpl::GetRobotClientMetadata(
 
 Status PolymetisControllerServerImpl::GetRobotStateStream(
     ServerContext *context, const Empty *, ServerWriter<RobotState> *writer) {
+  const ScopedLogThreadPriority priority(RT_LOW_PRIO);
+  if (priority.error() != 0) {
+    return Status(StatusCode::UNAVAILABLE,
+                  "Cannot lower log worker priority: pthread error " +
+                      std::to_string(priority.error()));
+  }
   uint i = robot_state_buffer_.size();
   while (!context->IsCancelled()) {
     if (i >= robot_state_buffer_.size()) {
@@ -53,6 +100,12 @@ Status PolymetisControllerServerImpl::GetRobotStateStream(
 Status PolymetisControllerServerImpl::GetRobotStateLog(
     ServerContext *context, const LogInterval *interval,
     ServerWriter<RobotState> *writer) {
+  const ScopedLogThreadPriority priority(RT_LOW_PRIO);
+  if (priority.error() != 0) {
+    return Status(StatusCode::UNAVAILABLE,
+                  "Cannot lower log worker priority: pthread error " +
+                      std::to_string(priority.error()));
+  }
   // Stream until latest if end == -1
   uint end = interval->end();
   if (interval->end() == -1) {
