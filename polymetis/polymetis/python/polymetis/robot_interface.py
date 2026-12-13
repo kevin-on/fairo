@@ -206,16 +206,18 @@ class BaseRobotInterface:
         blocking: bool = True,
         timeout: float = None,
         use_mirror: bool = False,
+        return_log: bool = True,
     ) -> List[RobotState]:
         """Sends the ScriptableTorchPolicy to the server.
 
         Args:
             torch_policy: An instance of ScriptableTorchPolicy to control the robot.
-            blocking: If True, blocks until the policy is finished executing, then returns the list of RobotStates.
+            blocking: If True, blocks until the policy is finished executing.
             timeout: Amount of time (in seconds) to wait before throwing a TimeoutError.
+            return_log: If True and blocking, retrieves and returns the executed policy's RobotStates.
 
         Returns:
-            If `blocking`, returns a list of RobotState objects. Otherwise, returns None.
+            If `blocking` and `return_log`, returns a list of RobotState objects. Otherwise, returns None.
 
         """
         if use_mirror:
@@ -223,7 +225,7 @@ class BaseRobotInterface:
                 self.mirror_sim_robot
             ), "Must call setup_mirror_for_forward before forward methods can be used on mirror sim"
             return self.mirror_sim_robot.send_torch_policy(
-                torch_policy, blocking, timeout, use_mirror=False
+                torch_policy, blocking, timeout, use_mirror=False, return_log=return_log
             )
         start_time = time.time()
 
@@ -247,10 +249,11 @@ class BaseRobotInterface:
                 time.sleep(1.0 / POLLING_RATE)
 
             # Retrieve robot state log
-            if timeout is not None:
-                time_passed = time.time() - start_time
-                timeout = timeout - time_passed
-            return self._get_robot_state_log(log_interval, timeout=timeout)
+            if return_log:
+                if timeout is not None:
+                    time_passed = time.time() - start_time
+                    timeout = timeout - time_passed
+                return self._get_robot_state_log(log_interval, timeout=timeout)
 
     def update_current_policy(self, param_dict: Dict[str, torch.Tensor]) -> int:
         """Updates the current policy's with a (possibly incomplete) dictionary holding the updated values.
