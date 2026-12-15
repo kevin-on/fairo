@@ -1,5 +1,9 @@
 # Native runtime baseline
 
+> Historical snapshot at `286f925`. See [Dual-arm control latency](./dual-arm-control-latency.md)
+> for the current scheduler and automatic recovery behavior. The fault latch and
+> binary hashes below describe the earlier deployment.
+
 The deployed native runtime includes two archived patches on upstream Fairo
 `ce763fd63475a413907626b5b53a5a8936ee7a80`. This change records their exact prepared
 source snapshots alongside the Python-only optional-log change in

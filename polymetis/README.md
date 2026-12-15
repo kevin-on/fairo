@@ -11,6 +11,9 @@
 
 **Polymetis** powers robotics research at [Facebook AI Research](https://ai.facebook.com/). If you want to write your robot policies in PyTorch for simulation and immediately transfer them to high-frequency (1kHz) policies on real-time hardware (e.g. Franka Panda), read on!
 
+For this fork's two-arm setup, see [Dual-arm control latency](./docs/dual-arm-control-latency.md)
+for the reset path, scheduling changes, Franka recovery behavior and NUC mock results.
+
 ## Features
 
 - **Unified simulation & hardware interface**: Write all your robot controllers just once -- immediately transfer them to real-time hardware. You can even train neural network policies using reinforcement learning in simulation and transfer them to hardware, with just a single configuration toggle.

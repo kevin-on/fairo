@@ -5,6 +5,7 @@
 #include "torch_server_ops.hpp"
 #include <istream>
 #include <streambuf>
+#include <torch/csrc/jit/runtime/graph_executor.h>
 #include <torch/jit.h>
 #include <torch/script.h>
 #include <torch/torch.h>
@@ -191,6 +192,8 @@ bool TorchScriptedController::param_dict_load(char *data, size_t size) {
 }
 
 void TorchScriptedController::param_dict_update_module() {
+  // Avoid compiling update() under controller_mtx on the second target.
+  torch::jit::GraphOptimizerEnabledGuard guard(false);
   module_->data.get_method("update")(param_dict_input_->data);
 }
 

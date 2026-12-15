@@ -9,11 +9,12 @@
 #include "polymetis/polymetis_server.hpp"
 
 namespace {
-// Bulk reads must not outrank the robot NIC's IRQ thread. Attempt to restore
-// the worker's original scheduling state on exit, including errors.
-class ScopedLogThreadPriority {
+// gRPC reuses workers. Restore the original policy and priority on every exit.
+// A zero ceiling uses SCHED_IDLE so long loads and log streams
+// cannot monopolize the CPU needed by the loopback receive thread.
+class ScopedThreadPriority {
 public:
-  explicit ScopedLogThreadPriority(int ceiling) : thread_(pthread_self()) {
+  explicit ScopedThreadPriority(int ceiling) : thread_(pthread_self()) {
     error_ = pthread_getschedparam(thread_, &policy_, &original_);
     if (error_ != 0 || (policy_ != SCHED_FIFO && policy_ != SCHED_RR) ||
         original_.sched_priority <= ceiling) {
@@ -21,21 +22,22 @@ public:
     }
     struct sched_param lowered = original_;
     lowered.sched_priority = ceiling;
-    error_ = pthread_setschedparam(thread_, policy_, &lowered);
+    const int policy = ceiling == 0 ? SCHED_IDLE : policy_;
+    error_ = pthread_setschedparam(thread_, policy, &lowered);
     changed_ = error_ == 0;
   }
 
-  ~ScopedLogThreadPriority() noexcept {
+  ~ScopedThreadPriority() noexcept {
     if (changed_) {
       const int error = pthread_setschedparam(thread_, policy_, &original_);
       if (error != 0) {
-        spdlog::error("MARKER_LOG_PRIORITY_RESTORE_FAILED: pthread error {}", error);
+        spdlog::error("MARKER_PRIORITY_RESTORE_FAILED: pthread error {}", error);
       }
     }
   }
 
-  ScopedLogThreadPriority(const ScopedLogThreadPriority &) = delete;
-  ScopedLogThreadPriority &operator=(const ScopedLogThreadPriority &) = delete;
+  ScopedThreadPriority(const ScopedThreadPriority &) = delete;
+  ScopedThreadPriority &operator=(const ScopedThreadPriority &) = delete;
   int error() const { return error_; }
 
 private:
@@ -76,7 +78,7 @@ Status PolymetisControllerServerImpl::GetRobotClientMetadata(
 
 Status PolymetisControllerServerImpl::GetRobotStateStream(
     ServerContext *context, const Empty *, ServerWriter<RobotState> *writer) {
-  const ScopedLogThreadPriority priority(RT_LOW_PRIO);
+  const ScopedThreadPriority priority(0);
   if (priority.error() != 0) {
     return Status(StatusCode::UNAVAILABLE,
                   "Cannot lower log worker priority: pthread error " +
@@ -100,7 +102,7 @@ Status PolymetisControllerServerImpl::GetRobotStateStream(
 Status PolymetisControllerServerImpl::GetRobotStateLog(
     ServerContext *context, const LogInterval *interval,
     ServerWriter<RobotState> *writer) {
-  const ScopedLogThreadPriority priority(RT_LOW_PRIO);
+  const ScopedThreadPriority priority(0);
   if (priority.error() != 0) {
     return Status(StatusCode::UNAVAILABLE,
                   "Cannot lower log worker priority: pthread error " +
@@ -292,7 +294,12 @@ Status PolymetisControllerServerImpl::SetController(
     LogInterval *interval) {
   std::lock_guard<std::mutex> service_lock(service_mtx_);
 
-  int orig_prio = setThreadPriority(RT_LOW_PRIO);
+  const ScopedThreadPriority priority(RT_LOW_PRIO);
+  if (priority.error() != 0) {
+    return Status(StatusCode::UNAVAILABLE,
+                  "Cannot lower controller worker priority: pthread error " +
+                      std::to_string(priority.error()));
+  }
 
   interval->set_start(-1);
   interval->set_end(-1);
@@ -310,10 +317,20 @@ Status PolymetisControllerServerImpl::SetController(
   }
 
   try {
-    // Load new controller
-    auto new_controller = std::make_unique<TorchScriptedController>(
-        controller_model_buffer_.data(), controller_model_buffer_.size(),
-        *torch_robot_state_);
+    std::unique_ptr<TorchScriptedController> new_controller;
+    {
+      // FIFO compilation can starve ksoftirqd while a ControlUpdate reply
+      // waits on loopback. Restore RT priority before taking controller_mtx.
+      const ScopedThreadPriority loading(0);
+      if (loading.error() != 0) {
+        return Status(StatusCode::UNAVAILABLE,
+                      "Cannot lower loader priority: pthread error " +
+                          std::to_string(loading.error()));
+      }
+      new_controller = std::make_unique<TorchScriptedController>(
+          controller_model_buffer_.data(), controller_model_buffer_.size(),
+          *torch_robot_state_);
+    }
 
     // Switch in new controller by updating controller context
     // (note: use std::swap to put ptr to old controller in new_controller,
@@ -340,7 +357,6 @@ Status PolymetisControllerServerImpl::SetController(
   }
   interval->set_start(custom_controller_context_.episode_begin);
 
-  setThreadPriority(orig_prio);
   return Status::OK;
 }
 
@@ -348,7 +364,12 @@ Status PolymetisControllerServerImpl::UpdateController(
     ServerContext *context, ServerReader<ControllerChunk> *stream,
     LogInterval *interval) {
   std::lock_guard<std::mutex> service_lock(service_mtx_);
-  int orig_prio = setThreadPriority(RT_LOW_PRIO);
+  const ScopedThreadPriority priority(RT_LOW_PRIO);
+  if (priority.error() != 0) {
+    return Status(StatusCode::UNAVAILABLE,
+                  "Cannot lower controller worker priority: pthread error " +
+                      std::to_string(priority.error()));
+  }
 
   interval->set_start(-1);
   interval->set_end(-1);
@@ -395,7 +416,6 @@ Status PolymetisControllerServerImpl::UpdateController(
     return Status(StatusCode::CANCELLED, error_msg);
   }
 
-  setThreadPriority(orig_prio);
   return Status::OK;
 }
 
